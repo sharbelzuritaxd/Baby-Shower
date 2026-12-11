@@ -667,6 +667,11 @@
 
   <!-- SCRIPT DE LÓGICA DE REGALOS & RSVP -->
   <script type="module">
+    import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+    const supabase = createClient('https://izbykgrucbrkrsbjcqkk.supabase.co', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml6YnlrZ3J1Y2Jya3JzYmpjcWtrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIyODU5MzMsImV4cCI6MjA3Nzg2MTkzM30.NZndG1Om1Zm2DTp8WRmd1UnTF3KbjIvCNoE1iwdHDqQ');
+    const reservedGiftIds = new Set();
+    let giftRealtimeChannel = null;
+
     // Configuración del Evento (Completamente neutro, 13 de Diciembre)
     const eventConfig = {
       eventDate: '2026-12-13T15:00:00',
@@ -737,49 +742,65 @@
     function renderGifts(category = 'todos') {
       const grid = document.getElementById('giftGrid');
       grid.innerHTML = '';
-
-      const filtered = category === 'todos' 
-        ? essentialGifts 
-        : essentialGifts.filter(g => g.cat === category);
-
+      const filtered = category === 'todos' ? essentialGifts : essentialGifts.filter(g => g.cat === category);
       filtered.forEach(gift => {
+        const reserved = reservedGiftIds.has(gift.id);
         const card = document.createElement('article');
         card.className = "bg-white rounded-2xl p-4 sm:p-5 border border-crema-200 flex flex-col justify-between hover:border-cielo-300 transition-all shadow-xs";
-
         card.innerHTML = `
           <div>
             <div class="flex items-center justify-between gap-2 mb-2">
-              <span class="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-cielo-50 text-cielo-800 border border-cielo-100">
-                ${escapeHtml(gift.tag)}
-              </span>
-              <span class="text-cielo-600">
-                <i data-lucide="check" class="w-3.5 h-3.5"></i>
-              </span>
+              <span class="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-cielo-50 text-cielo-800 border border-cielo-100">${escapeHtml(gift.tag)}</span>
+              <span class="${reserved ? 'text-pizarra-500' : 'text-cielo-600'}"><i data-lucide="${reserved ? 'lock' : 'check'}" class="w-3.5 h-3.5"></i></span>
             </div>
             <div class="flex items-center gap-2 mb-1">
               <h3 class="font-bold text-pizarra-900 text-sm">${escapeHtml(gift.title)}</h3>
-              ${gift.quantityBadge ? `<span class="inline-flex min-w-6 h-6 items-center justify-center rounded-full bg-pizarra-300 text-pizarra-900 text-xs font-bold" title="Cantidad: ${escapeHtml(gift.quantityBadge)}">${escapeHtml(gift.quantityBadge)}</span>` : ''}
+              ${gift.quantityBadge ? `<span class="inline-flex min-w-6 h-6 items-center justify-center rounded-full bg-pizarra-300 text-pizarra-900 text-xs font-bold">${escapeHtml(gift.quantityBadge)}</span>` : ''}
             </div>
             <p class="text-xs text-pizarra-600 leading-relaxed font-light mb-4">${escapeHtml(gift.desc)}</p>
           </div>
-          <button type="button" data-gift-id="${escapeHtml(gift.id)}" class="reserve-gift-btn w-full py-2 px-3 rounded-xl bg-crema-50 hover:bg-cielo-50 text-cielo-800 hover:text-cielo-900 text-xs font-semibold border border-crema-200 hover:border-cielo-300 transition-colors flex items-center justify-center gap-1.5">
-            <i data-lucide="message-square" class="w-3.5 h-3.5 text-cielo-600"></i>
-            <span>Elegir este regalo</span>
-          </button>
-        `;
-
+          <button type="button" data-gift-id="${escapeHtml(gift.id)}" ${reserved ? 'disabled aria-disabled="true"' : ''}
+            class="reserve-gift-btn w-full py-2 px-3 rounded-xl ${reserved ? 'bg-pizarra-100 text-pizarra-500 border-pizarra-200 cursor-not-allowed' : 'bg-crema-50 hover:bg-cielo-50 text-cielo-800 hover:text-cielo-900 border-crema-200 hover:border-cielo-300'} text-xs font-semibold border transition-colors flex items-center justify-center gap-1.5">
+            <i data-lucide="${reserved ? 'lock' : 'gift'}" class="w-3.5 h-3.5"></i><span>${reserved ? 'Ya reservado' : 'Elegir este regalo'}</span>
+          </button>`;
         grid.appendChild(card);
       });
-
-      document.querySelectorAll('.reserve-gift-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const giftSelect = document.getElementById('guestGift');
-          giftSelect.value = btn.getAttribute('data-gift-id');
-          document.getElementById('rsvp').scrollIntoView({ behavior: 'smooth' });
-        });
-      });
-
+      document.querySelectorAll('.reserve-gift-btn:not(:disabled)').forEach(btn => btn.addEventListener('click', () => {
+        document.getElementById('guestGift').value = btn.dataset.giftId;
+        document.getElementById('rsvp').scrollIntoView({ behavior: 'smooth' });
+      }));
       updateIcons();
+    }
+
+    async function refreshGiftReservations() {
+      const { data, error } = await supabase.from('gift_reservations').select('gift_id');
+      if (error) { console.error(error); showToast('No se pudo actualizar la disponibilidad. Recarga la página.', 'error'); return; }
+      reservedGiftIds.clear();
+      (data || []).forEach(row => reservedGiftIds.add(row.gift_id));
+      const tab = document.querySelector('.gift-tab[aria-pressed="true"]');
+      renderGifts(tab ? tab.dataset.cat : 'todos');
+      const select = document.getElementById('guestGift');
+      const previous = select.value;
+      [...select.options].forEach(option => {
+        if (!option.value) return;
+        const reserved = reservedGiftIds.has(option.value);
+        option.disabled = reserved;
+        const gift = essentialGifts.find(item => item.id === option.value);
+        if (gift) option.textContent = `${gift.title}${gift.quantityBadge ? ' (5)' : ''}${reserved ? ' — Ya reservado' : ''}`;
+      });
+      if (previous && reservedGiftIds.has(previous)) {
+        select.value = '';
+        showToast('Ese regalo acaba de ser reservado por otra persona. Elige uno disponible.', 'error');
+      }
+    }
+
+    function subscribeGiftReservations() {
+      if (giftRealtimeChannel) return;
+      giftRealtimeChannel = supabase.channel('baby-shower-gift-reservations')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'gift_reservations' }, () => refreshGiftReservations())
+        .subscribe((status, error) => {
+          if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && error) console.error(error);
+        });
     }
 
     function populateGiftOptions() {
@@ -847,12 +868,9 @@
         : 'Enviar respuesta por WhatsApp';
     }
 
-    function handleRsvpSubmit(e) {
+    async function handleRsvpSubmit(e) {
       e.preventDefault();
       const submitBtn = document.getElementById('submitBtn');
-      submitBtn.disabled = true;
-      submitBtn.classList.add('opacity-75');
-
       const name = document.getElementById('guestName').value.trim();
       const phone = document.getElementById('guestPhone').value.trim();
       const attending = document.querySelector('input[name="attending"]:checked').value === 'yes';
@@ -861,51 +879,54 @@
       const selectedGift = giftId ? essentialGifts.find(gift => gift.id === giftId) : null;
       const message = document.getElementById('guestMessage').value.trim();
 
-      if (attending && window.confetti) {
-        window.confetti({
-          particleCount: 80,
-          spread: 60,
-          origin: { y: 0.6 },
+      if (selectedGift && !phone) {
+        showToast('Ingresa tu número de celular para reservar el regalo.', 'error');
+        document.getElementById('guestPhone').focus();
+        return;
+      }
+
+      const whatsappWindow = window.open('about:blank', '_blank');
+      submitBtn.disabled = true;
+      submitBtn.classList.add('opacity-75');
+      try {
+        if (selectedGift) {
+          const { error } = await supabase.rpc('reserve_baby_gift', {
+            p_gift_id: selectedGift.id, p_guest_name: name, p_guest_phone: phone
+          });
+          if (error) throw error;
+          reservedGiftIds.add(selectedGift.id);
+          const tab = document.querySelector('.gift-tab[aria-pressed="true"]');
+          renderGifts(tab ? tab.dataset.cat : 'todos');
+          await refreshGiftReservations();
+        }
+        if (attending && window.confetti) window.confetti({
+          particleCount: 80, spread: 60, origin: { y: 0.6 },
           colors: ['#B8D8E8', '#A7C7D8', '#D8C7A6', '#F4F0E8']
         });
+        let waText = `🌿 *Confirmación de Asistencia - Baby Shower (13 de Diciembre)* ✨\n\n`;
+        waText += `👤 *Invitado:* ${name}\n`;
+        waText += `💌 *Asistencia:* ${attending ? '✅ ¡Sí, asistiré con alegría!' : '❌ Lo siento, no podré asistir'}\n`;
+        if (attending) waText += `👥 *Acompañantes adicionales:* ${companions}\n✨ *Total de personas:* ${1 + companions}\n`;
+        if (phone) waText += `📞 *Teléfono:* ${phone}\n`;
+        if (selectedGift) waText += `🎁 *Regalo reservado:* ${selectedGift.title}\n`;
+        if (message) waText += `💬 *Mensaje para Diego y Chenoa:* "${message}"\n`;
+        waText += `\n¡Gracias por la invitación! 🤍`;
+        const hostNumber = eventConfig.hostPhone.replace(/[^0-9]/g, '');
+        const whatsappUrl = `https://api.whatsapp.com/send?phone=${hostNumber}&text=${encodeURIComponent(waText)}`;
+        if (whatsappWindow) whatsappWindow.location.href = whatsappUrl;
+        else window.location.href = whatsappUrl;
+        showToast(selectedGift ? '¡Regalo reservado! WhatsApp está listo para enviar tu confirmación.' : 'WhatsApp está listo con tu confirmación. Pulsa «Enviar» para compartirla.', 'success');
+        document.getElementById('rsvpForm').reset();
+        updateAttendanceForm();
+      } catch (error) {
+        if (whatsappWindow) whatsappWindow.close();
+        console.error('Error al reservar:', error);
+        showToast(error?.message || 'No se pudo completar la reserva. Inténtalo de nuevo.', 'error');
+        await refreshGiftReservations();
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.classList.remove('opacity-75');
       }
-
-      let waText = `🌿 *Confirmación de Asistencia - Baby Shower (13 de Diciembre)* ✨\n\n`;
-      waText += `👤 *Invitado:* ${name}\n`;
-      waText += `💌 *Asistencia:* ${attending ? '✅ ¡Sí, asistiré con alegría!' : '❌ Lo siento, no podré asistir'}\n`;
-
-      if (attending) {
-        waText += `👥 *Acompañantes adicionales:* ${companions}\n`;
-        waText += `✨ *Total de personas:* ${1 + companions}\n`;
-      }
-
-      if (phone) {
-        waText += `📞 *Teléfono:* ${phone}\n`;
-      }
-
-      if (selectedGift) {
-        const giftLabel = selectedGift.quantityBadge
-          ? `${selectedGift.title} (Cantidad: ${selectedGift.quantityBadge})`
-          : selectedGift.title;
-        waText += `🎁 *Regalo que llevaré:* ${giftLabel}\n`;
-      }
-
-      if (message) {
-        waText += `💬 *Mensaje para Diego y Chenoa:* "${message}"\n`;
-      }
-
-      waText += `\n¡Gracias por la invitación! 🤍`;
-
-      const encodedWa = encodeURIComponent(waText);
-      const hostNumber = eventConfig.hostPhone.replace(/[^0-9]/g, '');
-      const whatsappUrl = `https://api.whatsapp.com/send?phone=${hostNumber}&text=${encodedWa}`;
-
-      window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
-      showToast("WhatsApp está listo con tu confirmación. Pulsa «Enviar» para compartirla.", "success");
-      submitBtn.disabled = false;
-      submitBtn.classList.remove('opacity-75');
-      document.getElementById('rsvpForm').reset();
-      updateAttendanceForm();
     }
 
     function escapeHtml(string) {
@@ -931,7 +952,7 @@
       });
     });
 
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
       const siteHeader = document.querySelector('.site-header');
       let previousScrollY = window.scrollY;
       siteHeader.addEventListener('focusin', () => {
@@ -954,6 +975,8 @@
       populateGiftOptions();
       renderGifts('todos');
       updateIcons();
+      await refreshGiftReservations();
+      subscribeGiftReservations();
 
       // Configuración de texto inicial
       document.getElementById('dateDisplay').innerText = eventConfig.eventDateLabel;
